@@ -15,6 +15,17 @@ import java.util.UUID;
 @Repository
 public interface ProductFingerprintRepository extends JpaRepository<ProductFingerprint, UUID> {
 
+    /** The unique index arbitrates concurrent enrollment; a duplicate does not abort the transaction. */
+    @Modifying
+    @Query(value = """
+            INSERT INTO product_fingerprints (id, tenant_id, product_id, embedding, feature_hash, metadata)
+            VALUES (:id, :tenantId, :productId, CAST(:embedding AS vector), :featureHash, :metadata)
+            ON CONFLICT (tenant_id, product_id) DO NOTHING
+            """, nativeQuery = true)
+    int insertIfAbsent(@Param("id") UUID id, @Param("tenantId") UUID tenantId,
+                       @Param("productId") String productId, @Param("embedding") String embedding,
+                       @Param("featureHash") String featureHash, @Param("metadata") String metadata);
+
     Optional<ProductFingerprint> findByTenantIdAndProductId(UUID tenantId, String productId);
 
     boolean existsByTenantIdAndProductId(UUID tenantId, String productId);

@@ -39,7 +39,8 @@ public class VerificationEvent {
 
     public VerifyResponse toResponse() {
         // Older events used zero for missing scores. A failed zero-score record is ambiguous.
-        Double score = decision == Decision.UNKNOWN_PRODUCT || (decision == null && !verified && similarity == 0)
+        Double score = decision == Decision.UNKNOWN_PRODUCT || decision == Decision.INVALID_EVIDENCE
+                || (decision == null && !verified && similarity == 0)
                 ? null : similarity;
         return new VerifyResponse(verified, score, blockchainConfirmed, transactionHash, blockNumber, warning,
                 decision, productId, id, createdAt);

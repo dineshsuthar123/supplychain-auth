@@ -2,6 +2,7 @@ package com.supplychain.productservice.controller;
 
 import com.supplychain.productservice.dto.*;
 import com.supplychain.productservice.entity.User;
+import com.supplychain.productservice.exception.RegistrationConflictException;
 import com.supplychain.productservice.service.AuthService;
 import com.supplychain.productservice.service.JwtService;
 import jakarta.servlet.http.Cookie;
@@ -12,12 +13,16 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.core.AuthenticationException;
+import io.jsonwebtoken.JwtException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.sql.SQLException;
 import org.springframework.beans.factory.annotation.Value;
 
 @RestController
@@ -43,10 +48,14 @@ public class AuthController {
             AuthResponse response = authService.register(request);
             addRefreshTokenCookie(servletResponse, response.getRefreshToken());
             return ResponseEntity.status(HttpStatus.CREATED).body(response);
-        } catch (RuntimeException e) {
-            log.error("Registration failed: {}", e.getMessage());
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(new ErrorResponse("REGISTRATION_ERROR", e.getMessage()));
+        } catch (RegistrationConflictException conflict) {
+            return registrationConflict();
+        } catch (DataIntegrityViolationException failure) {
+            // The unique constraint also arbitrates concurrent registrations.
+            if (failure.getMostSpecificCause() instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+                return registrationConflict();
+            }
+            throw failure;
         }
     }
 
@@ -60,35 +69,10 @@ public class AuthController {
             addRefreshTokenCookie(response, authResponse.getRefreshToken());
             
             return ResponseEntity.ok(authResponse);
-        } catch (RuntimeException e) {
-            log.error("Login failed: {}", e.getMessage());
+        } catch (AuthenticationException rejected) {
+            log.info("Login rejected");
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(new ErrorResponse("LOGIN_ERROR", e.getMessage()));
-        }
-    }
-
-    @GetMapping("/siwe/nonce")
-    public ResponseEntity<?> getSiweNonce(@RequestParam String walletAddress) {
-        log.info("SIWE nonce request for wallet: {}", walletAddress);
-        String nonce = authService.generateNonce(walletAddress);
-        return ResponseEntity.ok(Map.of(
-                "nonce", nonce,
-                "domain", "supplychain-auth.onrender.com",
-                "statement", "Sign in to SupplyChain Auth Platform"
-        ));
-    }
-
-    @PostMapping("/siwe/login")
-    public ResponseEntity<?> siweLogin(@Valid @RequestBody SiweLoginRequest request, HttpServletResponse response) {
-        log.info("SIWE login request for wallet: {}", request.getWalletAddress());
-        try {
-            AuthResponse authResponse = authService.loginWithWallet(request);
-            addRefreshTokenCookie(response, authResponse.getRefreshToken());
-            return ResponseEntity.ok(authResponse);
-        } catch (RuntimeException e) {
-            log.error("SIWE login failed: {}", e.getMessage());
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(new ErrorResponse("SIWE_LOGIN_ERROR", e.getMessage()));
+                    .body(new ErrorResponse("LOGIN_ERROR", "Invalid credentials"));
         }
     }
 
@@ -105,11 +89,11 @@ public class AuthController {
             AuthResponse authResponse = authService.refreshToken(refreshToken);
             addRefreshTokenCookie(response, authResponse.getRefreshToken());
             return ResponseEntity.ok(authResponse);
-        } catch (RuntimeException e) {
-            log.error("Token refresh failed: {}", e.getMessage());
+        } catch (AuthenticationException rejected) {
+            log.info("Refresh session rejected");
             clearRefreshTokenCookie(response);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(new ErrorResponse("REFRESH_ERROR", e.getMessage()));
+                    .body(new ErrorResponse("REFRESH_ERROR", "Refresh session is invalid or expired"));
         }
     }
 
@@ -118,15 +102,20 @@ public class AuthController {
         log.info("Logout request");
         try {
             String token = extractBearerToken(request);
-            if (token != null) {
-                UUID userId = jwtService.getUserIdFromToken(token);
-                authService.logout(userId);
+            if (token == null) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(new ErrorResponse("AUTH_ERROR", "Authentication required"));
             }
-            clearRefreshTokenCookie(response);
+            UUID userId = jwtService.getUserIdFromToken(token);
+            authService.logout(userId);
             return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
-        } catch (Exception e) {
+        } catch (JwtException | IllegalArgumentException invalidToken) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(new ErrorResponse("AUTH_ERROR", "Authentication required"));
+        } finally {
+            // Clear the browser credential even on failure, but never claim that
+            // server-side revocation succeeded when persistence was unavailable.
             clearRefreshTokenCookie(response);
-            return ResponseEntity.ok(Map.of("message", "Logged out"));
         }
     }
 
@@ -138,29 +127,24 @@ public class AuthController {
                     .body(new ErrorResponse("AUTH_ERROR", "No token provided"));
         }
 
-        try {
-            Optional<User> userOpt = authService.getCurrentUser(token);
-            if (userOpt.isEmpty()) {
-                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .body(new ErrorResponse("AUTH_ERROR", "User not found"));
-            }
-
-            User user = userOpt.get();
-            return ResponseEntity.ok(AuthResponse.UserDto.builder()
-                    .id(user.getId())
-                    .tenantId(user.getTenantId())
-                    .email(user.getEmail())
-                    .username(user.getUsername())
-                    .displayName(user.getDisplayName())
-                    .company(user.getCompany())
-                    .role(user.getRole())
-                    .walletAddress(user.getWalletAddress())
-                    .emailVerified(user.isEmailVerified())
-                    .build());
-        } catch (Exception e) {
+        Optional<User> userOpt = authService.getCurrentUser(token);
+        if (userOpt.isEmpty()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(new ErrorResponse("AUTH_ERROR", "Invalid token"));
+                    .body(new ErrorResponse("AUTH_ERROR", "User not found"));
         }
+
+        User user = userOpt.get();
+        return ResponseEntity.ok(AuthResponse.UserDto.builder()
+                .id(user.getId())
+                .tenantId(user.getTenantId())
+                .email(user.getEmail())
+                .username(user.getUsername())
+                .displayName(user.getDisplayName())
+                .company(user.getCompany())
+                .role(user.getRole())
+                .walletAddress(user.getWalletAddress())
+                .emailVerified(user.isEmailVerified())
+                .build());
     }
 
     @GetMapping("/health")
@@ -184,7 +168,13 @@ public class AuthController {
         cookie.setSecure(secureCookie);
         cookie.setPath("/");
         cookie.setMaxAge(0);
+        cookie.setAttribute("SameSite", "Lax");
         response.addCookie(cookie);
+    }
+
+    private static ResponseEntity<ErrorResponse> registrationConflict() {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ErrorResponse("REGISTRATION_CONFLICT", "Account details are already registered"));
     }
 
     private String extractRefreshToken(HttpServletRequest request) {

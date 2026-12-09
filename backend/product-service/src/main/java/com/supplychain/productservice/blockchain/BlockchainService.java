@@ -1,7 +1,6 @@
 package com.supplychain.productservice.blockchain;
 
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
-import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +12,8 @@ import org.web3j.protocol.core.methods.response.EthBlockNumber;
 import org.web3j.protocol.core.methods.response.TransactionReceipt;
 import org.web3j.protocol.exceptions.ClientConnectionException;
 import org.web3j.tx.gas.DefaultGasProvider;
+import org.web3j.tx.RawTransactionManager;
+import org.web3j.tx.response.PollingTransactionReceiptProcessor;
 import org.web3j.utils.Numeric;
 
 import jakarta.annotation.PostConstruct;
@@ -26,9 +27,9 @@ import java.util.Arrays;
  * <ul>
  *   <li>Circuit breaker "blockchain-rpc" – opens after 50% failure over 10 calls;
  *       half-open state allows 3 test calls.</li>
- *   <li>Retry – 3 attempts with 1s/2s/4s exponential back-off for RPC timeouts.</li>
- *   <li>Fallback – if circuit is open, returns an empty Optional; the caller
- *       relies on the BlockchainOutboxProcessor to retry later.</li>
+ *   <li>Live verification makes one bounded RPC attempt, without nested retries.</li>
+ *   <li>Write calls never retry or hide errors behind a fallback. Their ambiguous
+ *       outcomes are quarantined by the durable outbox.</li>
  * </ul>
  */
 @Service
@@ -38,7 +39,6 @@ public class BlockchainService {
 
     // Resilience4j instance names (must match application.properties)
     private static final String CB_NAME    = "blockchain-rpc";
-    private static final String RETRY_NAME = "blockchain-rpc";
 
     private final Web3j web3j;
 
@@ -50,6 +50,9 @@ public class BlockchainService {
 
     @Value("${blockchain.enabled:true}")
     private boolean blockchainEnabled;
+
+    @Value("${blockchain.chain-id:0}")
+    private long chainId;
 
     private Credentials credentials;
 
@@ -82,8 +85,8 @@ public class BlockchainService {
      * @param featureHash hex-encoded SHA-256 digest (64 chars)
      * @return TransactionReceipt from the confirmed transaction
      */
-    @CircuitBreaker(name = CB_NAME, fallbackMethod = "registerFallback")
-    @Retry(name = RETRY_NAME)
+    // A write may succeed remotely before a timeout. The outbox owns recovery; never auto-retry it.
+    @CircuitBreaker(name = CB_NAME)
     public TransactionReceipt registerProductOnChain(String productId, String featureHash) throws Exception {
         assertReady();
         ProductRegistrarContract contract = loadContract();
@@ -96,16 +99,6 @@ public class BlockchainService {
     }
 
     /**
-     * Fallback for registerProductOnChain when the circuit is open or retries exhausted.
-     * Returns null so the caller can detect the failure and rely on the outbox processor.
-     */
-    @SuppressWarnings("unused")
-    public TransactionReceipt registerFallback(String productId, String featureHash, Throwable ex) {
-        log.warn("Blockchain circuit open or retries exhausted for productId={}: {}", productId, ex.getMessage());
-        return null;  // Caller must check for null and leave outbox PENDING
-    }
-
-    /**
      * Verifies that the stored on-chain hash matches the supplied featureHash.
      *
      * @param productId   product identifier
@@ -113,7 +106,6 @@ public class BlockchainService {
      * @return true if hashes match; false if mismatch or product not registered
      */
     @CircuitBreaker(name = CB_NAME, fallbackMethod = "verifyFallback")
-    @Retry(name = RETRY_NAME)
     public boolean verifyOnChain(String productId, String featureHash) throws Exception {
         assertReady();
         ProductRegistrarContract contract = loadContract();
@@ -124,13 +116,13 @@ public class BlockchainService {
     }
 
     /**
-     * Fallback: when chain is unreachable we return null (meaning "unknown") so
-     * the verification endpoint can set blockchainConfirmed=false with a warning.
+     * Unavailable evidence is an error, not a false hash comparison.
+     * The verification service decides whether live evidence is mandatory.
      */
     @SuppressWarnings("unused")
-    public Boolean verifyFallback(String productId, String featureHash, Throwable ex) {
+    public boolean verifyFallback(String productId, String featureHash, Throwable ex) {
         log.warn("Blockchain circuit open for verification productId={}: {}", productId, ex.getMessage());
-        return null;  // null = cannot confirm
+        throw new IllegalStateException("Live ledger evidence is unavailable", ex);
     }
 
     /**
@@ -155,7 +147,8 @@ public class BlockchainService {
         return ProductRegistrarContract.load(
                 contractAddress,
                 web3j,
-                credentials,
+                new RawTransactionManager(web3j, credentials, chainId,
+                        new PollingTransactionReceiptProcessor(web3j, 1000L, 10)),
                 new DefaultGasProvider()
         );
     }
@@ -163,6 +156,7 @@ public class BlockchainService {
     private void assertReady() {
         if (!blockchainEnabled) throw new IllegalStateException("Blockchain integration disabled");
         if (credentials == null) throw new IllegalStateException("Blockchain credentials not configured");
+        if (chainId <= 0) throw new IllegalStateException("A positive blockchain.chain-id is required");
         if (contractAddress == null || contractAddress.isBlank())
             throw new IllegalStateException("Contract address not configured – deploy the contract first");
     }
@@ -183,6 +177,7 @@ public class BlockchainService {
     }
 
     public boolean isBlockchainEnabled() {
-        return blockchainEnabled && credentials != null && contractAddress != null && !contractAddress.isBlank();
+        return blockchainEnabled && credentials != null && chainId > 0
+                && contractAddress != null && !contractAddress.isBlank();
     }
 }

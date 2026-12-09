@@ -3,7 +3,6 @@ package com.supplychain.productservice.service;
 import com.supplychain.productservice.dto.EnrollRequest;
 import com.supplychain.productservice.dto.EnrollResponse;
 import com.supplychain.productservice.entity.BlockchainOutbox;
-import com.supplychain.productservice.entity.ProductFingerprint;
 import com.supplychain.productservice.exception.DuplicateProductException;
 import com.supplychain.productservice.repository.BlockchainOutboxRepository;
 import com.supplychain.productservice.repository.ProductFingerprintRepository;
@@ -62,33 +61,25 @@ public class FingerprintEnrollmentService {
      *
      * @throws DuplicateProductException if productId already enrolled
      */
-    @Transactional
+    @Transactional(timeout = 10)
     public EnrollResponse enroll(EnrollRequest request) {
         Timer.Sample total = Timer.start(meterRegistry);
         try {
-        UUID tenantId = TenantContext.getRequired();
-        if (fingerprintRepo.existsByTenantIdAndProductId(tenantId, request.productId())) {
-            throw new DuplicateProductException(request.productId());
-        }
+            UUID tenantId = TenantContext.getRequired();
+            EmbeddingValidator.validateProductId(request.productId());
+            float[] embeddingArray = EmbeddingValidator.toFloatArray(request.embedding());
+            String featureHash = computeFeatureHash(request.productId(), request.embedding());
+            int inserted = fingerprintRepo.insertIfAbsent(UUID.randomUUID(), tenantId, request.productId(),
+                    EmbeddingValidator.toPgVectorLiteral(embeddingArray), featureHash, request.metadata());
+            if (inserted == 0) throw new DuplicateProductException(request.productId());
 
-        float[] embeddingArray = toFloatArray(request.embedding());
-        String  featureHash    = computeFeatureHash(request.productId(), request.embedding());
-
-        ProductFingerprint fingerprint = new ProductFingerprint(
-                tenantId, request.productId(),
-                embeddingArray,
-                featureHash,
-                request.metadata()
-        );
-        fingerprintRepo.save(fingerprint);
-
-        // Transactional outbox – processed asynchronously by BlockchainOutboxProcessor
-        outboxRepo.save(new BlockchainOutbox(tenantId, request.productId(), featureHash));
-
-        enrollCounter.increment();
-        log.info("Enrolled productId={} featureHash={}", request.productId(), featureHash);
-
-        return EnrollResponse.pending(request.productId(), featureHash);
+            // The fingerprint and durable delivery intent commit or roll back together.
+            outboxRepo.save(new BlockchainOutbox(tenantId, request.productId(), featureHash));
+            CommittedMetrics.afterCommit(() -> {
+                enrollCounter.increment();
+                log.info("Enrollment committed for tenantId={} productId={}", tenantId, request.productId());
+            });
+            return EnrollResponse.pending(request.productId(), featureHash);
         } finally { total.stop(enrollmentTimer); }
     }
 
@@ -109,11 +100,4 @@ public class FingerprintEnrollmentService {
         }
     }
 
-    private static float[] toFloatArray(List<Double> list) {
-        float[] arr = new float[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            arr[i] = list.get(i).floatValue();
-        }
-        return arr;
-    }
 }

@@ -16,7 +16,7 @@ public record VerifyResponse(
         UUID attemptId,
         LocalDateTime createdAt
 ) {
-    public enum Decision { MATCH, NO_MATCH, UNKNOWN_PRODUCT, LEDGER_MISMATCH }
+    public enum Decision { MATCH, NO_MATCH, UNKNOWN_PRODUCT, LEDGER_MISMATCH, LEDGER_UNAVAILABLE, INVALID_EVIDENCE }
 
     public VerifyResponse(Decision decision, Double confidence, boolean blockchainConfirmed,
                           String transactionHash, Long blockNumber, String warning) {

@@ -1,22 +1,26 @@
 package com.supplychain.productservice.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 /**
- * Transactional outbox for exactly-once on-chain writes.
+ * Durable intent to publish a fingerprint, with explicit uncertain outcomes.
  *
  * A record is inserted in the same DB transaction as ProductFingerprint.
  * A background scheduler ({@link com.supplychain.productservice.blockchain.BlockchainOutboxProcessor})
- * picks PENDING records and publishes them to the Polygon network.
+ * claims PENDING records before calling the ledger outside a DB transaction.
+ * An uncertain external effect is held for reconciliation, never blindly replayed.
  */
 @Entity
 @Table(name = "blockchain_outbox")
 public class BlockchainOutbox {
 
-    public enum Status { PENDING, SENT, FAILED }
+    public enum Status { PENDING, IN_FLIGHT, SENT, FAILED, RECONCILIATION_REQUIRED }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -32,7 +36,7 @@ public class BlockchainOutbox {
     private String featureHash;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column(name = "status", nullable = false, length = 32)
     private Status status = Status.PENDING;
 
     @Column(name = "attempts", nullable = false)
@@ -46,6 +50,23 @@ public class BlockchainOutbox {
 
     @Column(name = "processed_at")
     private LocalDateTime processedAt;
+
+    @Column(name = "next_attempt_at", nullable = false, insertable = false, updatable = false)
+    @JdbcTypeCode(SqlTypes.TIMESTAMP_UTC)
+    private Instant nextAttemptAt;
+
+    @Column(name = "claim_token")
+    private UUID claimToken;
+
+    @Column(name = "lease_until")
+    @JdbcTypeCode(SqlTypes.TIMESTAMP_UTC)
+    private Instant leaseUntil;
+
+    @Column(name = "observed_transaction_hash", length = 66)
+    private String observedTransactionHash;
+
+    @Column(name = "observed_block_number")
+    private Long observedBlockNumber;
 
     // ── Constructors ──────────────────────────────────────────────────────────
 
@@ -81,4 +102,10 @@ public class BlockchainOutbox {
 
     public LocalDateTime getProcessedAt() { return processedAt; }
     public void setProcessedAt(LocalDateTime processedAt) { this.processedAt = processedAt; }
+
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public UUID getClaimToken() { return claimToken; }
+    public Instant getLeaseUntil() { return leaseUntil; }
+    public String getObservedTransactionHash() { return observedTransactionHash; }
+    public Long getObservedBlockNumber() { return observedBlockNumber; }
 }

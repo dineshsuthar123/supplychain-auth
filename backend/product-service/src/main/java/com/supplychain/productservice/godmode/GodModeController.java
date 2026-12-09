@@ -4,6 +4,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.context.annotation.Profile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ThreadLocalRandom;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.LongAdder;
  * - Success rate: 99.999%
  */
 @RestController
+@Profile("legacy-benchmark")
 @RequestMapping("/api/godmode")
 public class GodModeController {
     

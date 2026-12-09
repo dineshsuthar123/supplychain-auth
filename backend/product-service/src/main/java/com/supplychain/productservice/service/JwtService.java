@@ -22,10 +22,20 @@ public class JwtService {
     private final long refreshTokenExpirationMs;
 
     public JwtService(
-            @Value("${jwt.secret:supplychain-auth-secret-key-that-is-at-least-256-bits-long-for-hs256}") String secret,
+            @Value("${jwt.secret:}") String secret,
             @Value("${jwt.access-token-expiration:900000}") long accessTokenExpirationMs,  // 15 minutes
             @Value("${jwt.refresh-token-expiration:1209600000}") long refreshTokenExpirationMs  // 14 days
     ) {
+        if (secret == null || secret.isBlank() || secret.getBytes(StandardCharsets.UTF_8).length < 32
+                || secret.startsWith("changeme") || secret.startsWith("change_me")
+                || secret.equals("supplychain-auth-secret-key-that-is-at-least-256-bits-long-for-hs256")
+                || secret.equals("localTestSecretKeyForDevelopmentOnly123456789")
+                || secret.equals("godModeSecretKeyForMaximumPerformance123456789")) {
+            throw new IllegalArgumentException("JWT_SECRET must be explicitly set to a randomly generated secret of at least 32 bytes");
+        }
+        if (accessTokenExpirationMs <= 0 || refreshTokenExpirationMs <= 0) {
+            throw new IllegalArgumentException("JWT token lifetimes must be positive");
+        }
         this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.accessTokenExpirationMs = accessTokenExpirationMs;
         this.refreshTokenExpirationMs = refreshTokenExpirationMs;
@@ -71,10 +81,10 @@ public class JwtService {
                     .parseSignedClaims(token)
                     .getPayload();
         } catch (ExpiredJwtException e) {
-            log.warn("Token expired: {}", e.getMessage());
+            log.debug("Access or refresh token expired");
             throw e;
         } catch (JwtException e) {
-            log.error("Invalid token: {}", e.getMessage());
+            log.debug("Rejected invalid signed token");
             throw e;
         }
     }
@@ -83,7 +93,7 @@ public class JwtService {
         try {
             parseToken(token);
             return true;
-        } catch (JwtException e) {
+        } catch (JwtException | IllegalArgumentException e) {
             return false;
         }
     }

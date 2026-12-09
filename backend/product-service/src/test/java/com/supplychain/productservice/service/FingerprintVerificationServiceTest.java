@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -89,16 +91,37 @@ class FingerprintVerificationServiceTest {
     }
 
     @Test
-    void unavailableLiveLedgerReturnsPersistedAttestation() throws Exception {
+    void unavailableRequiredLedgerCannotApproveUsingHistoricalAttestation() throws Exception {
         ReflectionTestUtils.setField(service, "requireLiveBlockchain", true);
         candidate(0.97, "0xdeadbeef", 12345L);
         given(blockchain.verifyOnChain("P001", "feature-hash")).willThrow(new IllegalStateException());
 
         var response = service.verify(request);
-        assertThat(response.decision()).isEqualTo(Decision.MATCH);
-        assertThat(response.blockchainConfirmed()).isTrue();
+        assertThat(response.decision()).isEqualTo(Decision.LEDGER_UNAVAILABLE);
+        assertThat(response.verified()).isFalse();
+        assertThat(response.blockchainConfirmed()).isFalse();
         assertThat(response.transactionHash()).isEqualTo("0xdeadbeef");
         assertThat(response.warning()).contains("unavailable");
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -1.1, 1.1})
+    void invalidStoredSimilarityCannotBecomeAMatch(double score) {
+        candidate(score, null, null);
+        var response = service.verify(request);
+        assertThat(response.decision()).isEqualTo(Decision.INVALID_EVIDENCE);
+        assertThat(response.verified()).isFalse();
+        assertThat(response.confidence()).isNull();
+        org.mockito.Mockito.verify(attempts).save(any());
+        org.mockito.Mockito.verifyNoInteractions(blockchain);
+    }
+
+    @Test
+    void exactThresholdMatchesAndRecordsTheScore() {
+        candidate(0.85, null, null);
+        var response = service.verify(request);
+        assertThat(response.decision()).isEqualTo(Decision.MATCH);
+        assertThat(response.confidence()).isEqualTo(0.85);
     }
 
     private void candidate(double score, String hash, Long block) {
