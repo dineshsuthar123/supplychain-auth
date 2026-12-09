@@ -42,6 +42,7 @@ class EnrollVerifyIntegrationTest {
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("blockchain.enabled", () -> "false");
+        registry.add("jwt.secret", () -> TEST_JWT_SECRET);
         registry.add("supplyprint.auth.allow-self-service-operator-roles", () -> "false");
     }
 
@@ -49,6 +50,8 @@ class EnrollVerifyIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired JwtService jwt;
     @Autowired JdbcTemplate jdbc;
+
+    private static final String TEST_JWT_SECRET = UUID.randomUUID().toString() + UUID.randomUUID();
 
     @Test
     void productionSignupOptionsAndRegistrationRequireOperatorApproval() throws Exception {

@@ -24,6 +24,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.HexFormat;
 import javax.imageio.ImageIO;
+import com.supplychain.productservice.security.ImageCaptureValidator;
 
 /**
  * Loads the {@code fingerprint.onnx} model at startup and performs in-process
@@ -78,10 +79,11 @@ public class OnnxEmbeddingService implements EmbeddingService {
                 modelBytes = is.readAllBytes();
             }
             environment = OrtEnvironment.getEnvironment();
-            OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
-            opts.setInterOpNumThreads(interOpThreads);
-            opts.setIntraOpNumThreads(intraOpThreads);
-            session = environment.createSession(modelBytes, opts);
+            try (OrtSession.SessionOptions opts = new OrtSession.SessionOptions()) {
+                opts.setInterOpNumThreads(interOpThreads);
+                opts.setIntraOpNumThreads(intraOpThreads);
+                session = environment.createSession(modelBytes, opts);
+            }
             log.info("OnnxEmbeddingService: model loaded successfully ({} bytes)", modelBytes.length);
         } catch (OrtException | IOException e) {
             throw new ModelNotAvailableException("Failed to initialise ONNX session", e);
@@ -116,10 +118,19 @@ public class OnnxEmbeddingService implements EmbeddingService {
         }
     }
 
-    private static float[] normalise(float[] values) {
-        double sum = 0; for (float value : values) sum += value * value;
-        double norm = Math.sqrt(sum); if (norm == 0) throw new ModelNotAvailableException("Model returned zero embedding");
-        float[] normalised = values.clone(); for (int i = 0; i < normalised.length; i++) normalised[i] /= (float) norm;
+    static float[] normalise(float[] values) {
+        if (values == null || values.length != EMBED_DIM) {
+            throw new ModelNotAvailableException("Model returned an invalid embedding dimension");
+        }
+        double sum = 0;
+        for (float value : values) {
+            if (!Float.isFinite(value)) throw new ModelNotAvailableException("Model returned a non-finite embedding");
+            sum += (double) value * value;
+        }
+        double norm = Math.sqrt(sum);
+        if (norm == 0) throw new ModelNotAvailableException("Model returned zero embedding");
+        float[] normalised = values.clone();
+        for (int i = 0; i < normalised.length; i++) normalised[i] = (float) (normalised[i] / norm);
         return normalised;
     }
 
@@ -127,11 +138,7 @@ public class OnnxEmbeddingService implements EmbeddingService {
      * Resizes image to 256×256 grayscale and normalises pixels to [0, 1].
      */
     private float[] preprocessImage(byte[] imageBytes) {
-        try {
-            BufferedImage src = ImageIO.read(new ByteArrayInputStream(imageBytes));
-            if (src == null) {
-                throw new ModelNotAvailableException("Could not decode image bytes");
-            }
+            BufferedImage src = ImageCaptureValidator.decode(imageBytes);
             // Resize to 256×256
             BufferedImage resized = new BufferedImage(IMG_SIZE, IMG_SIZE, BufferedImage.TYPE_BYTE_GRAY);
             Graphics2D g = resized.createGraphics();
@@ -146,9 +153,6 @@ public class OnnxEmbeddingService implements EmbeddingService {
                 pixels[i] = raw[i] / 255.0f;
             }
             return pixels;
-        } catch (IOException e) {
-            throw new ModelNotAvailableException("Image preprocessing failed", e);
-        }
     }
 
     @PreDestroy

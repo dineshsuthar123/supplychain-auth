@@ -13,6 +13,7 @@ import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.annotation.PostConstruct;
 
 import java.util.List;
 import java.util.UUID;
@@ -58,11 +59,19 @@ public class FingerprintVerificationService {
         this.totalTimer = Timer.builder("verification.total.duration").register(meterRegistry);
     }
 
-    @Transactional
+    @PostConstruct
+    void validateConfiguration() {
+        if (!Double.isFinite(similarityThreshold) || similarityThreshold < -1 || similarityThreshold > 1) {
+            throw new IllegalStateException("Similarity threshold must be finite and between -1 and 1");
+        }
+    }
+
+    @Transactional(timeout = 10)
     public VerifyResponse verify(VerifyRequest request) {
         Timer.Sample total = Timer.start(meterRegistry);
         try {
             UUID tenantId = TenantContext.getRequired();
+            EmbeddingValidator.validateProductId(request.productId());
             verifyCounter.increment();
             VerifyResponse response = evaluate(tenantId, request);
             return persist(tenantId, request.productId(), response);
@@ -72,13 +81,18 @@ public class FingerprintVerificationService {
     }
 
     private VerifyResponse evaluate(UUID tenantId, VerifyRequest request) {
-        String vector = toPgVectorLiteral(request.embedding());
+        String vector = EmbeddingValidator.toPgVectorLiteral(EmbeddingValidator.toFloatArray(request.embedding()));
         List<Object[]> rows = vectorSearchTimer.record(() ->
                 fingerprintRepo.findVerificationCandidate(tenantId, request.productId(), vector));
         if (rows == null || rows.isEmpty()) return VerifyResponse.notFound();
 
         Object[] row = rows.get(0);
-        double similarity = ((Number) row[3]).doubleValue();
+        if (!(row[3] instanceof Number score) || !Double.isFinite(score.doubleValue())
+                || score.doubleValue() < -1.000001 || score.doubleValue() > 1.000001) {
+            return new VerifyResponse(Decision.INVALID_EVIDENCE, null, false, null, null,
+                    "Stored fingerprint produced an invalid similarity; inspection requires review");
+        }
+        double similarity = Math.max(-1, Math.min(1, score.doubleValue()));
         if (similarity < similarityThreshold) return VerifyResponse.belowThreshold(similarity);
 
         String featureHash = (String) row[0];
@@ -96,26 +110,16 @@ public class FingerprintVerificationService {
             }
             return new VerifyResponse(Decision.MATCH, similarity, true, transactionHash, blockNumber, null);
         } catch (Exception ignored) {
-            return new VerifyResponse(Decision.MATCH, similarity, persistedAttestation, transactionHash, blockNumber,
-                    "Live ledger check unavailable; returned persisted attestation state");
+            return new VerifyResponse(Decision.LEDGER_UNAVAILABLE, similarity, false, transactionHash, blockNumber,
+                    "Required live ledger check unavailable; any receipt shown is historical evidence only");
         }
     }
 
     private VerifyResponse persist(UUID tenantId, String productId, VerifyResponse response) {
         VerificationEvent event = auditWriteTimer.record(() ->
                 verificationEventRepo.save(new VerificationEvent(tenantId, productId, response)));
-        meterRegistry.counter("verification.result.count", "result", response.verified() ? "verified" : "rejected").increment();
+        CommittedMetrics.afterCommit(() -> meterRegistry.counter("verification.result.count", "result",
+                response.verified() ? "verified" : "rejected").increment());
         return event.toResponse();
-    }
-
-    private static String toPgVectorLiteral(List<Double> embedding) {
-        StringBuilder value = new StringBuilder("[");
-        for (int i = 0; i < embedding.size(); i++) {
-            if (i > 0) value.append(',');
-            Double item = embedding.get(i);
-            if (item == null || !Double.isFinite(item)) throw new IllegalArgumentException("embedding contains a non-finite value");
-            value.append(item.floatValue());
-        }
-        return value.append(']').toString();
     }
 }

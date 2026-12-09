@@ -3,7 +3,6 @@ package com.supplychain.productservice.service;
 import com.supplychain.productservice.dto.EnrollRequest;
 import com.supplychain.productservice.dto.EnrollResponse;
 import com.supplychain.productservice.entity.BlockchainOutbox;
-import com.supplychain.productservice.entity.ProductFingerprint;
 import com.supplychain.productservice.exception.DuplicateProductException;
 import com.supplychain.productservice.repository.BlockchainOutboxRepository;
 import com.supplychain.productservice.repository.ProductFingerprintRepository;
@@ -21,6 +20,9 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 
@@ -44,7 +46,8 @@ class FingerprintEnrollmentServiceTest {
 
     @Test
     void enroll_savesFingerprint_andQueuesOutbox() {
-        given(fingerprintRepo.save(any())).willAnswer(inv -> inv.getArgument(0));
+        given(fingerprintRepo.insertIfAbsent(any(), eq(tenantId), eq("P001"), anyString(), anyString(), anyString()))
+                .willReturn(1);
         given(outboxRepo.save(any())).willAnswer(inv -> inv.getArgument(0));
 
         EnrollRequest req = new EnrollRequest("P001", "{\"sku\":\"X\"}", embedding128());
@@ -54,16 +57,18 @@ class FingerprintEnrollmentServiceTest {
         assertThat(resp.status()).isEqualTo("PENDING");
         assertThat(resp.featureHash()).hasSize(64); // SHA-256 = 32 bytes = 64 hex chars
 
-        verify(fingerprintRepo).save(any(ProductFingerprint.class));
+        verify(fingerprintRepo).insertIfAbsent(any(), eq(tenantId), eq("P001"), anyString(), anyString(), anyString());
         verify(outboxRepo).save(any(BlockchainOutbox.class));
     }
 
     @Test
     void enroll_throwsDuplicate_whenProductAlreadyExists() {
-        given(fingerprintRepo.existsByTenantIdAndProductId(tenantId, "P001")).willReturn(true);
+        given(fingerprintRepo.insertIfAbsent(any(), eq(tenantId), eq("P001"), anyString(), anyString(), isNull()))
+                .willReturn(0);
         assertThatThrownBy(() -> service.enroll(new EnrollRequest("P001", null, embedding128())))
                 .isInstanceOf(DuplicateProductException.class)
                 .hasMessageContaining("P001");
+        org.mockito.Mockito.verifyNoInteractions(outboxRepo);
     }
 
     @Test

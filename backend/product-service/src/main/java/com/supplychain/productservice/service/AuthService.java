@@ -5,10 +5,14 @@ import com.supplychain.productservice.entity.User;
 import com.supplychain.productservice.entity.Tenant;
 import com.supplychain.productservice.repository.UserRepository;
 import com.supplychain.productservice.repository.TenantRepository;
+import com.supplychain.productservice.exception.RegistrationConflictException;
+import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,10 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 @RequiredArgsConstructor
@@ -33,9 +35,6 @@ public class AuthService {
     @Value("${supplyprint.auth.allow-self-service-operator-roles:false}")
     private boolean allowSelfServiceOperatorRoles;
 
-    // In-memory nonce store (in production, use Redis)
-    private final Map<String, Instant> nonceStore = new ConcurrentHashMap<>();
-
     public List<String> registrationRoles() {
         return allowSelfServiceOperatorRoles ? List.of("USER", "MANUFACTURER", "VERIFIER") : List.of("USER");
     }
@@ -46,13 +45,13 @@ public class AuthService {
 
         // Validate unique constraints
         if (userRepository.existsByEmail(request.getEmail())) {
-            throw new RuntimeException("Email already exists");
+            throw new RegistrationConflictException();
         }
         if (userRepository.existsByUsername(request.getUsername())) {
-            throw new RuntimeException("Username already exists");
+            throw new RegistrationConflictException();
         }
         if (request.getWalletAddress() != null && userRepository.existsByWalletAddress(request.getWalletAddress())) {
-            throw new RuntimeException("Wallet address already linked to another account");
+            throw new RegistrationConflictException();
         }
 
         // Validate role
@@ -80,20 +79,20 @@ public class AuthService {
         return generateAuthResponse(user);
     }
 
-    @Transactional
+    @Transactional(timeout = 10)
     public AuthResponse login(LoginRequest request) {
         log.info("Login attempt for: {}", request.getEmailOrUsername());
 
-        User user = userRepository.findByEmailOrUsername(request.getEmailOrUsername(), request.getEmailOrUsername())
-                .orElseThrow(() -> new RuntimeException("Invalid credentials"));
+        User user = userRepository.findForSessionUpdateByIdentity(request.getEmailOrUsername())
+                .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             log.warn("Invalid password for user: {}", user.getEmail());
-            throw new RuntimeException("Invalid credentials");
+            throw new BadCredentialsException("Invalid credentials");
         }
 
         if (!user.isEnabled()) {
-            throw new RuntimeException("Account is disabled");
+            throw new DisabledException("Account is disabled");
         }
 
         // Update last login
@@ -105,87 +104,46 @@ public class AuthService {
     }
 
     public String generateNonce(String walletAddress) {
-        String nonce = UUID.randomUUID().toString();
-        nonceStore.put(walletAddress.toLowerCase() + ":" + nonce, Instant.now().plusSeconds(300)); // 5 min expiry
-        return nonce;
+        throw new UnsupportedOperationException("Wallet authentication is disabled until server-side signature verification is implemented");
     }
 
-    @Transactional
     public AuthResponse loginWithWallet(SiweLoginRequest request) {
-        log.info("SIWE login attempt for wallet: {}", request.getWalletAddress());
-
-        String nonceKey = request.getWalletAddress().toLowerCase() + ":" + request.getNonce();
-        Instant nonceExpiry = nonceStore.get(nonceKey);
-
-        if (nonceExpiry == null || nonceExpiry.isBefore(Instant.now())) {
-            throw new RuntimeException("Invalid or expired nonce");
-        }
-
-        // Remove used nonce (prevent replay)
-        nonceStore.remove(nonceKey);
-
-        // Verify signature (simplified - in production use web3j or SIWE library)
-        // For now, we trust the client-side verification
-        // TODO: Implement proper SIWE signature verification
-
-        // Find or create user by wallet address
-        User user = userRepository.findByWalletAddress(request.getWalletAddress())
-                .orElseGet(() -> {
-                    // Create new user for this wallet
-                    Tenant tenant = tenantRepository.save(new Tenant("wallet-" + UUID.randomUUID()));
-                    User newUser = User.builder()
-                            .tenantId(tenant.getId())
-                            .email(request.getWalletAddress().toLowerCase() + "@wallet.local")
-                            .username("wallet_" + request.getWalletAddress().substring(2, 10).toLowerCase())
-                            .passwordHash(passwordEncoder.encode(UUID.randomUUID().toString()))
-                            .displayName("Wallet " + request.getWalletAddress().substring(0, 10))
-                            .role("USER")
-                            .walletAddress(request.getWalletAddress())
-                            .enabled(true)
-                            .emailVerified(false)
-                            .build();
-                    return userRepository.save(newUser);
-                });
-
-        user.setLastLoginAt(Instant.now());
-        userRepository.save(user);
-
-        log.info("SIWE login successful for user: id={}", user.getId());
-        return generateAuthResponse(user);
+        throw new UnsupportedOperationException("Wallet authentication is disabled until server-side signature verification is implemented");
     }
 
-    @Transactional
+    @Transactional(timeout = 10)
     public AuthResponse refreshToken(String refreshToken) {
         log.info("Refreshing token");
 
-        if (!jwtService.validateToken(refreshToken)) {
-            throw new RuntimeException("Invalid refresh token");
+        UUID userId;
+        try {
+            var claims = jwtService.parseToken(refreshToken);
+            if (!"refresh".equals(claims.get("type", String.class)) || claims.getSubject() == null) {
+                throw new BadCredentialsException("Invalid refresh token");
+            }
+            userId = UUID.fromString(claims.getSubject());
+        } catch (JwtException | IllegalArgumentException invalidToken) {
+            throw new BadCredentialsException("Invalid refresh token", invalidToken);
         }
-
-        if (!"refresh".equals(jwtService.getTokenType(refreshToken))) {
-            throw new RuntimeException("Invalid token type");
-        }
-
-        UUID userId = jwtService.getUserIdFromToken(refreshToken);
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found"));
+        User user = userRepository.findForSessionUpdateById(userId)
+                .orElseThrow(() -> new BadCredentialsException("Invalid refresh token"));
 
         if (!user.isEnabled()) {
-            throw new RuntimeException("Account is disabled");
+            throw new DisabledException("Account is disabled");
         }
         if (user.getRefreshTokenHash() == null || user.getRefreshTokenExpiresAt() == null ||
-                user.getRefreshTokenExpiresAt().isBefore(Instant.now()) || !passwordEncoder.matches(refreshToken, user.getRefreshTokenHash())) {
-            throw new RuntimeException("Refresh token has been rotated or expired");
+                !user.getRefreshTokenExpiresAt().isAfter(Instant.now()) || !matchesRefreshToken(refreshToken, user.getRefreshTokenHash())) {
+            throw new BadCredentialsException("Refresh token has been rotated or expired");
         }
 
         // Generate new tokens (rotation)
         return generateAuthResponse(user);
     }
 
-    @Transactional
+    @Transactional(timeout = 10)
     public void logout(UUID userId) {
         log.info("Logging out user: {}", userId);
-        User user = userRepository.findById(userId).orElse(null);
+        User user = userRepository.findForSessionUpdateById(userId).orElse(null);
         if (user != null) {
             user.setRefreshTokenHash(null);
             user.setRefreshTokenExpiresAt(null);
@@ -194,20 +152,22 @@ public class AuthService {
     }
 
     public Optional<User> getCurrentUser(String token) {
+        UUID userId;
         try {
-            UUID userId = jwtService.getUserIdFromToken(token);
-            return userRepository.findById(userId);
-        } catch (Exception e) {
+            userId = jwtService.getUserIdFromToken(token);
+        } catch (JwtException | IllegalArgumentException invalidToken) {
             return Optional.empty();
         }
+        return userRepository.findById(userId);
     }
 
     private AuthResponse generateAuthResponse(User user) {
         String accessToken = jwtService.generateAccessToken(user.getId(), user.getTenantId(), user.getEmail(), user.getRole());
         String refreshToken = jwtService.generateRefreshToken(user.getId(), user.getTenantId());
 
-        // Store hashed refresh token
-        user.setRefreshTokenHash(passwordEncoder.encode(refreshToken));
+        // Refresh tokens contain a random JTI. Hash the entire high-entropy token;
+        // BCrypt's password cost and 72-byte input limit are unnecessary here.
+        user.setRefreshTokenHash(RefreshTokenDigest.hash(refreshToken));
         user.setRefreshTokenExpiresAt(Instant.now().plusMillis(jwtService.getRefreshTokenExpirationMs()));
         userRepository.save(user);
 
@@ -228,5 +188,13 @@ public class AuthService {
                         .emailVerified(user.isEmailVerified())
                         .build())
                 .build();
+    }
+
+    private boolean matchesRefreshToken(String token, String storedHash) {
+        if (storedHash.startsWith(RefreshTokenDigest.PREFIX)) {
+            return RefreshTokenDigest.matches(token, storedHash);
+        }
+        // Existing sessions migrate on their next successful rotation.
+        return storedHash.startsWith("$2") && passwordEncoder.matches(token, storedHash);
     }
 }

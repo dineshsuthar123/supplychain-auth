@@ -50,6 +50,12 @@ public class ProductRegistrarContract extends Contract {
         return new ProductRegistrarContract(contractAddress, web3j, credentials, gasProvider);
     }
 
+    public static ProductRegistrarContract load(String contractAddress, Web3j web3j,
+                                                 TransactionManager transactionManager,
+                                                 ContractGasProvider gasProvider) {
+        return new ProductRegistrarContract(contractAddress, web3j, transactionManager, gasProvider);
+    }
+
     /**
      * Call: register(string productId, bytes32 hash)
      */

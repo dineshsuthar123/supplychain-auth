@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.context.annotation.Profile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.LongAdder;
  * Scale it to 10 nodes and you get 30k–80k RPS with the same latency profile.
  */
 @RestController
+@Profile("legacy-benchmark")
 @RequestMapping("/api/realworld")
 @RequiredArgsConstructor
 public class RealWorldController {

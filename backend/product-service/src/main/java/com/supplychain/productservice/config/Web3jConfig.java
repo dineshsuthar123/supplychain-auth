@@ -7,6 +7,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.web3j.protocol.Web3j;
 import org.web3j.protocol.http.HttpService;
+import okhttp3.OkHttpClient;
+import java.time.Duration;
 
 @Configuration
 public class Web3jConfig {
@@ -16,7 +18,7 @@ public class Web3jConfig {
     @Value("${blockchain.rpc-url:https://rpc-mumbai.maticvigil.com}")
     private String rpcUrl;
 
-    @Value("${blockchain.enabled:true}")
+    @Value("${blockchain.enabled:false}")
     private boolean blockchainEnabled;
 
     @Bean
@@ -25,7 +27,15 @@ public class Web3jConfig {
             log.info("Blockchain disabled – creating Web3j with placeholder RPC");
         }
         log.info("Web3j connecting to RPC: {}", rpcUrl);
-        return Web3j.build(new HttpService(rpcUrl));
+        OkHttpClient client = new OkHttpClient.Builder()
+                .connectTimeout(Duration.ofSeconds(3))
+                .readTimeout(Duration.ofSeconds(5))
+                .writeTimeout(Duration.ofSeconds(5))
+                .callTimeout(Duration.ofSeconds(5))
+                // A failed response is not evidence that an eth_sendRawTransaction had no effect.
+                .retryOnConnectionFailure(false)
+                .build();
+        return Web3j.build(new HttpService(rpcUrl, client, false));
     }
 }
 

@@ -25,7 +25,8 @@ public class ProductFingerprint {
     @Column(name = "tenant_id", nullable = false)
     private UUID tenantId;
 
-    @Column(name = "product_id", nullable = false, unique = true)
+    // Uniqueness is (tenant_id, product_id), enforced by migration V8.
+    @Column(name = "product_id", nullable = false)
     private String productId;
 
     /**

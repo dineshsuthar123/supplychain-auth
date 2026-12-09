@@ -43,6 +43,18 @@ The React SPA offers enrollment, verification, evidence lookup, and a database-b
 
 ## Local run
 
+Set a private signing secret before starting the backend. The service rejects missing secrets and the old published defaults. In Windows PowerShell:
+
+```powershell
+$secretBytes = New-Object byte[] 48
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($secretBytes)
+$rng.Dispose()
+$env:JWT_SECRET = [Convert]::ToBase64String($secretBytes)
+```
+
+Keep that value private and stable across restarts (for example, in the ignored local `.env` file). Generating a new value invalidates existing sessions.
+
 ```powershell
 docker compose up -d postgresql product-service
 cd frontend
@@ -110,6 +122,9 @@ See [real dataset collection](docs/real-dataset-collection.md), [metrics validat
 
 ## Documentation
 
+- [Reliability audit and hardening](docs/reliability-audit.md)
+- [Failure and performance qualification](docs/reliability-qualification.md)
+- [Ledger ownership and recovery](docs/outbox-recovery.md)
 - [Production-readiness audit](docs/production-readiness-audit.md)
 - [Security model](docs/security.md)
 - [Tenant isolation](docs/tenant-isolation.md)
@@ -120,6 +135,8 @@ See [real dataset collection](docs/real-dataset-collection.md), [metrics validat
 - [Technical project summary](docs/SUPPLYPRINT_PROJECT_SUMMARY.docx)
 
 ## Next roadmap
+
+The reliability branch closes unsafe authentication/legacy entry points, serializes refresh session changes, arbitrates enrollment through PostgreSQL uniqueness, bounds image work, and introduces fenced outbox ownership with explicit reconciliation. These are tested application controls; production resilience, live ledger safety, model accuracy, and workload capacity require the qualification experiments linked above. V10 requires a coordinated stop of old dispatchers before migration; see the recovery guide.
 
 1. Collect a controlled real capture dataset and validate model threshold/accuracy.
 2. Add enterprise tenant membership/invitation and optional PostgreSQL RLS.

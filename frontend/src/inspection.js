@@ -4,6 +4,8 @@ export function verdict(result) {
     case 'NO_MATCH': return { label: 'Fingerprint mismatch', tone: 'warning', icon: 'alert' };
     case 'UNKNOWN_PRODUCT': return { label: 'Unknown product', tone: 'neutral', icon: 'search' };
     case 'LEDGER_MISMATCH': return { label: 'Ledger hash mismatch', tone: 'warning', icon: 'alert' };
+    case 'LEDGER_UNAVAILABLE': return { label: 'Ledger check unavailable', tone: 'warning', icon: 'alert' };
+    case 'INVALID_EVIDENCE': return { label: 'Evidence requires review', tone: 'warning', icon: 'alert' };
     default:
       if (result.verified === true) return verdict({ decision: 'MATCH' });
       if (result.verified === false && result.warning === 'No fingerprint on record for this product') {
@@ -28,5 +30,6 @@ export function serviceError(error, fallback) {
 }
 
 export function ledgerLabel(status) {
-  return { CONFIRMED: 'Confirmed', PENDING: 'Pending', FAILED: 'Delivery failed', SENT: 'Sent' }[status];
+  return { CONFIRMED: 'Confirmed', PENDING: 'Pending', FAILED: 'Delivery failed', SENT: 'Sent',
+    IN_FLIGHT: 'Submitting', RECONCILIATION_REQUIRED: 'Reconciliation required' }[status];
 }
